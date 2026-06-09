@@ -506,6 +506,7 @@ async function submitOrder() {
       const orderItems = [...cart];
       cart = [];
       saveCart();
+      const itemsJson = JSON.stringify(orderItems).replace(/"/g, '&quot;');
       document.getElementById('order-success-content').innerHTML = `
         <div class="icon">🎉</div>
         <h2>支付成功！</h2>
@@ -513,11 +514,12 @@ async function submitOrder() {
         <div class="review-reminder">
           <div class="reminder-icon">💝</div>
           <div class="reminder-text">
-            <div class="reminder-title">收货后记得来评价哦~</div>
+            <div class="reminder-title">为您的购物体验打个分吧~</div>
             <div class="reminder-desc">您的评价可以帮助其他用户做出更好的选择</div>
           </div>
         </div>
         <div class="btns">
+          <button style="background:linear-gradient(135deg,var(--gold),#ffb84d);color:#fff" onclick="showReviewModal(${orderId}, ${itemsJson}, true)">✍️ 立即评价</button>
           <button style="background:linear-gradient(135deg,var(--pink-4),var(--pink-6));color:#fff" onclick="navigateTo('orders')">查看订单</button>
           <button style="background:#fff;color:var(--pink-6);border:1.5px solid var(--pink-3)" onclick="navigateTo('home')">继续逛逛</button>
         </div>
@@ -684,7 +686,7 @@ async function loadOrders() {
           <div class="order-total">合计：<span>¥${o.total_price}</span></div>
         </div>
         ${o.greeting_card ? `<div style="margin-top:8px;padding:8px 10px;background:var(--pink-1);border-radius:6px;font-size:12px;color:var(--pink-7);font-style:italic">💌 ${o.greeting_card}</div>` : ''}
-        ${o.status === 'completed' ? `
+        ${o.status !== 'cancelled' ? `
           <div class="order-actions" style="margin-top:12px;padding-top:12px;border-top:1px solid #f5f5f5">
             ${o.has_reviewed ? `
               <div style="display:flex;align-items:center;gap:8px;color:var(--green);font-size:13px">

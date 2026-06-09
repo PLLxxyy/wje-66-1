@@ -552,7 +552,6 @@ app.post('/api/reviews', (req, res) => {
 
     const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(order_id);
     if (!order) return res.status(404).json({ error: '订单不存在' });
-    if (order.status !== 'completed') return res.status(400).json({ error: '订单未完成，无法评价' });
 
     const existing = db.prepare('SELECT * FROM reviews WHERE order_id = ? AND product_id = ? AND user_id = ?').get(order_id, product_id, user_id || 1);
     if (existing) return res.status(400).json({ error: '该商品已评价' });
