@@ -84,6 +84,19 @@ db.exec(`
     FOREIGN KEY (user_id) REFERENCES users(id),
     FOREIGN KEY (product_id) REFERENCES products(id)
   );
+
+  CREATE TABLE IF NOT EXISTS reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),
+    comment TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (order_id) REFERENCES orders(id),
+    FOREIGN KEY (product_id) REFERENCES products(id),
+    FOREIGN KEY (user_id) REFERENCES users(id)
+  );
 `);
 
 // Seed data
@@ -285,25 +298,44 @@ if (productCount === 0) {
 // Get all products (with optional category filter)
 app.get('/api/products', (req, res) => {
   const { category, search } = req.query;
-  let sql = 'SELECT * FROM products WHERE 1=1';
+  let sql = `
+    SELECT p.*, 
+      COALESCE(AVG(r.rating), 0) as avg_rating,
+      COUNT(r.id) as review_count
+    FROM products p
+    LEFT JOIN reviews r ON p.id = r.product_id
+    WHERE 1=1
+  `;
   const params = [];
   if (category && category !== '全部') {
-    sql += ' AND category = ?';
+    sql += ' AND p.category = ?';
     params.push(category);
   }
   if (search) {
-    sql += ' AND (name LIKE ? OR description LIKE ?)';
+    sql += ' AND (p.name LIKE ? OR p.description LIKE ?)';
     params.push(`%${search}%`, `%${search}%`);
   }
-  sql += ' ORDER BY sales DESC';
-  const products = db.prepare(sql).all(...params);
+  sql += ' GROUP BY p.id ORDER BY p.sales DESC';
+  const products = db.prepare(sql).all(...params).map(p => ({
+    ...p,
+    avg_rating: p.avg_rating ? parseFloat(p.avg_rating.toFixed(1)) : 0
+  }));
   res.json(products);
 });
 
 // Get single product
 app.get('/api/products/:id', (req, res) => {
-  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(req.params.id);
+  const product = db.prepare(`
+    SELECT p.*, 
+      COALESCE(AVG(r.rating), 0) as avg_rating,
+      COUNT(r.id) as review_count
+    FROM products p
+    LEFT JOIN reviews r ON p.id = r.product_id
+    WHERE p.id = ?
+    GROUP BY p.id
+  `).get(req.params.id);
   if (!product) return res.status(404).json({ error: '商品不存在' });
+  product.avg_rating = product.avg_rating ? parseFloat(product.avg_rating.toFixed(1)) : 0;
   res.json(product);
 });
 
@@ -443,6 +475,97 @@ app.get('/api/favorites/check', (req, res) => {
   const { user_id, product_id } = req.query;
   const fav = db.prepare('SELECT * FROM favorites WHERE user_id = ? AND product_id = ?').get(user_id || 1, product_id);
   res.json({ isFavorite: !!fav });
+});
+
+// ==================== Reviews ====================
+
+// Get reviews for a product
+app.get('/api/reviews/product/:productId', (req, res) => {
+  const { productId } = req.params;
+  const { page = 1, limit = 10 } = req.query;
+  const offset = (page - 1) * limit;
+
+  const reviews = db.prepare(`
+    SELECT r.*, u.name as user_name
+    FROM reviews r
+    JOIN users u ON r.user_id = u.id
+    WHERE r.product_id = ?
+    ORDER BY r.created_at DESC
+    LIMIT ? OFFSET ?
+  `).all(productId, parseInt(limit), offset);
+
+  const total = db.prepare('SELECT COUNT(*) as count FROM reviews WHERE product_id = ?').get(productId).count;
+
+  res.json({ reviews, total, page: parseInt(page), limit: parseInt(limit) });
+});
+
+// Get review stats for a product
+app.get('/api/reviews/stats/:productId', (req, res) => {
+  const { productId } = req.params;
+  const stats = db.prepare(`
+    SELECT 
+      COUNT(*) as review_count,
+      AVG(rating) as avg_rating,
+      SUM(CASE WHEN rating = 5 THEN 1 ELSE 0 END) as rating_5,
+      SUM(CASE WHEN rating = 4 THEN 1 ELSE 0 END) as rating_4,
+      SUM(CASE WHEN rating = 3 THEN 1 ELSE 0 END) as rating_3,
+      SUM(CASE WHEN rating = 2 THEN 1 ELSE 0 END) as rating_2,
+      SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END) as rating_1
+    FROM reviews WHERE product_id = ?
+  `).get(productId);
+
+  res.json({
+    review_count: stats.review_count || 0,
+    avg_rating: stats.avg_rating ? parseFloat(stats.avg_rating.toFixed(1)) : 0,
+    rating_distribution: {
+      5: stats.rating_5 || 0,
+      4: stats.rating_4 || 0,
+      3: stats.rating_3 || 0,
+      2: stats.rating_2 || 0,
+      1: stats.rating_1 || 0
+    }
+  });
+});
+
+// Check if order has been reviewed
+app.get('/api/reviews/order/:orderId', (req, res) => {
+  const { orderId } = req.params;
+  const { user_id } = req.query;
+  const reviews = db.prepare(`
+    SELECT r.*, p.name as product_name, p.image as product_image
+    FROM reviews r
+    JOIN products p ON r.product_id = p.id
+    WHERE r.order_id = ? AND r.user_id = ?
+  `).all(orderId, user_id || 1);
+
+  res.json({ has_reviewed: reviews.length > 0, reviews });
+});
+
+// Create a review
+app.post('/api/reviews', (req, res) => {
+  try {
+    const { order_id, product_id, user_id, rating, comment } = req.body;
+
+    if (!order_id || !product_id || !rating) {
+      return res.status(400).json({ error: '参数不完整' });
+    }
+
+    const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(order_id);
+    if (!order) return res.status(404).json({ error: '订单不存在' });
+    if (order.status !== 'completed') return res.status(400).json({ error: '订单未完成，无法评价' });
+
+    const existing = db.prepare('SELECT * FROM reviews WHERE order_id = ? AND product_id = ? AND user_id = ?').get(order_id, product_id, user_id || 1);
+    if (existing) return res.status(400).json({ error: '该商品已评价' });
+
+    const result = db.prepare(`
+      INSERT INTO reviews (order_id, product_id, user_id, rating, comment)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(order_id, product_id, user_id || 1, parseInt(rating), comment || '');
+
+    res.json({ success: true, id: result.lastInsertRowid });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Upload endpoint

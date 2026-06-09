@@ -49,6 +49,47 @@ window.addEventListener('popstate', (e) => {
   navigateTo(page, false);
 });
 
+// ==================== Rating Helpers ====================
+function renderStars(rating, size = 'small') {
+  const full = Math.floor(rating);
+  const half = rating - full >= 0.5;
+  const empty = 5 - full - (half ? 1 : 0);
+  const starClass = size === 'big' ? 'star-big' : 'star-small';
+  let html = '';
+  for (let i = 0; i < full; i++) html += `<span class="${starClass} full">★</span>`;
+  if (half) html += `<span class="${starClass} half">★</span>`;
+  for (let i = 0; i < empty; i++) html += `<span class="${starClass} empty">☆</span>`;
+  return html;
+}
+
+function renderInteractiveStars(currentRating, onSelect) {
+  window._currentRating = currentRating || 0;
+  let html = '<div class="interactive-stars">';
+  for (let i = 1; i <= 5; i++) {
+    const filled = i <= window._currentRating;
+    html += `<span class="star-interactive ${filled ? 'filled' : ''}" data-rating="${i}" onclick="${onSelect}(${i})" onmouseover="highlightStars(${i})" onmouseout="resetStars()">★</span>`;
+  }
+  html += '</div>';
+  return html;
+}
+
+function highlightStars(rating) {
+  document.querySelectorAll('.star-interactive').forEach((star, idx) => {
+    star.classList.toggle('filled', idx < rating);
+  });
+}
+
+function resetStars() {
+  document.querySelectorAll('.star-interactive').forEach((star, idx) => {
+    star.classList.toggle('filled', idx < window._currentRating);
+  });
+}
+
+function selectRating(rating) {
+  window._currentRating = rating;
+  resetStars();
+}
+
 // ==================== Toast ====================
 function showToast(msg, duration = 2000) {
   const t = document.getElementById('toast');
@@ -110,6 +151,11 @@ async function renderProductGrid(products) {
       <div class="info">
         <div class="name">${p.name}</div>
         <div class="selling-point">${p.selling_point}</div>
+        <div class="rating-row">
+          <div class="rating-stars">${renderStars(p.avg_rating)}</div>
+          <div class="rating-score">${p.avg_rating > 0 ? p.avg_rating : '暂无'}</div>
+          <div class="review-count">(${p.review_count || 0}条评价)</div>
+        </div>
         <div class="price-row">
           <div class="price">${p.price}</div>
           ${p.original_price ? `<div class="original-price">¥${p.original_price}</div>` : ''}
@@ -132,6 +178,12 @@ async function viewDetail(id) {
   const favRes = await fetch(`/api/favorites/check?user_id=${USER_ID}&product_id=${id}`);
   const { isFavorite } = await favRes.json();
 
+  const reviewRes = await fetch(`/api/reviews/product/${id}?limit=5`);
+  const reviewData = await reviewRes.json();
+
+  const statsRes = await fetch(`/api/reviews/stats/${id}`);
+  const stats = await statsRes.json();
+
   document.getElementById('detail-content').innerHTML = `
     <img class="detail-img" src="${p.image}" alt="${p.name}" onerror="this.style.background='var(--pink-1)'">
     <div class="detail-body">
@@ -142,6 +194,11 @@ async function viewDetail(id) {
       </div>
       <div class="detail-name">${p.name}</div>
       <div class="detail-sp">${p.selling_point}</div>
+      <div class="detail-rating">
+        <div class="rating-stars-big">${renderStars(stats.avg_rating, 'big')}</div>
+        <div class="rating-score-big">${stats.avg_rating > 0 ? stats.avg_rating : '暂无'}</div>
+        <div class="review-count-big">${stats.review_count}条评价</div>
+      </div>
     </div>
 
     <div class="detail-section">
@@ -172,6 +229,38 @@ async function viewDetail(id) {
     <div class="detail-section">
       <h3>养护说明</h3>
       <p>${p.care_instructions}</p>
+    </div>
+
+    <div class="detail-section" id="reviews-section">
+      <h3>用户评价 (${stats.review_count})</h3>
+      ${stats.review_count > 0 ? `
+        <div class="rating-summary">
+          <div class="rating-big-score">${stats.avg_rating}</div>
+          <div class="rating-big-stars">${renderStars(stats.avg_rating, 'big')}</div>
+          <div class="rating-distribution">
+            ${[5, 4, 3, 2, 1].map(r => {
+              const count = stats.rating_distribution[r] || 0;
+              const percent = stats.review_count > 0 ? (count / stats.review_count * 100) : 0;
+              return `
+                <div class="rating-bar-row">
+                  <span class="rating-label">${r}星</span>
+                  <div class="rating-bar-bg"><div class="rating-bar-fill" style="width:${percent}%"></div></div>
+                  <span class="rating-count">${count}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+        <div class="reviews-list" id="reviews-list">
+          ${reviewData.reviews.map(r => renderReviewItem(r)).join('')}
+        </div>
+        ${reviewData.total > 5 ? `<div class="view-all-reviews" onclick="viewAllReviews(${id})">查看全部 ${reviewData.total} 条评价 ›</div>` : ''}
+      ` : `
+        <div class="empty-reviews">
+          <div class="icon">💬</div>
+          <p>暂无评价，快来做第一个评价的人吧~</p>
+        </div>
+      `}
     </div>
   `;
 
@@ -413,12 +502,21 @@ async function submitOrder() {
     });
     const data = await res.json();
     if (data.success) {
+      const orderId = data.id;
+      const orderItems = [...cart];
       cart = [];
       saveCart();
       document.getElementById('order-success-content').innerHTML = `
         <div class="icon">🎉</div>
         <h2>支付成功！</h2>
-        <p>订单号：#${data.id}<br>您的花束将在${date}准时送达</p>
+        <p>订单号：#${orderId}<br>您的花束将在${date}准时送达</p>
+        <div class="review-reminder">
+          <div class="reminder-icon">💝</div>
+          <div class="reminder-text">
+            <div class="reminder-title">收货后记得来评价哦~</div>
+            <div class="reminder-desc">您的评价可以帮助其他用户做出更好的选择</div>
+          </div>
+        </div>
         <div class="btns">
           <button style="background:linear-gradient(135deg,var(--pink-4),var(--pink-6));color:#fff" onclick="navigateTo('orders')">查看订单</button>
           <button style="background:#fff;color:var(--pink-6);border:1.5px solid var(--pink-3)" onclick="navigateTo('home')">继续逛逛</button>
@@ -428,6 +526,126 @@ async function submitOrder() {
     }
   } catch (err) {
     showToast('下单失败，请重试');
+  }
+}
+
+// ==================== Review Functions ====================
+function renderReviewItem(review) {
+  return `
+    <div class="review-item">
+      <div class="review-head">
+        <div class="review-user">
+          <div class="review-avatar">${review.user_name ? review.user_name.charAt(0) : '用'}</div>
+          <div class="review-info">
+            <div class="review-name">${review.user_name || '匿名用户'}</div>
+            <div class="review-stars">${renderStars(review.rating)}</div>
+          </div>
+        </div>
+        <div class="review-date">${new Date(review.created_at).toLocaleDateString('zh-CN')}</div>
+      </div>
+      ${review.comment ? `<div class="review-comment">${review.comment}</div>` : ''}
+    </div>
+  `;
+}
+
+async function viewAllReviews(productId) {
+  window._currentProductId = productId;
+  const res = await fetch(`/api/reviews/product/${productId}?limit=50`);
+  const data = await res.json();
+  const statsRes = await fetch(`/api/reviews/stats/${productId}`);
+  const stats = await statsRes.json();
+
+  const modal = document.getElementById('modal-content');
+  modal.innerHTML = `
+    <h3>全部评价</h3>
+    <div class="all-reviews-summary">
+      <div class="rating-big-score">${stats.avg_rating}</div>
+      <div class="rating-big-stars">${renderStars(stats.avg_rating, 'big')}</div>
+      <div class="all-reviews-count">共 ${stats.review_count} 条评价</div>
+    </div>
+    <div class="all-reviews-list">
+      ${data.reviews.length > 0 ? data.reviews.map(r => renderReviewItem(r)).join('') : `
+        <div class="empty-reviews">
+          <div class="icon">💬</div>
+          <p>暂无评价</p>
+        </div>
+      `}
+    </div>
+    <div class="btn-row">
+      <button type="button" class="btn-confirm" onclick="closeModal()">关闭</button>
+    </div>
+  `;
+  document.getElementById('modal-overlay').style.display = 'flex';
+}
+
+function showReviewModal(orderId, items, fromSuccess = false) {
+  window._reviewOrderId = orderId;
+  window._reviewItems = items;
+  window._reviewFromSuccess = fromSuccess;
+
+  const modal = document.getElementById('modal-content');
+  const firstItem = items[0];
+
+  modal.innerHTML = `
+    <h3>评价商品</h3>
+    <div class="review-product-info">
+      <img src="${firstItem.image}" alt="${firstItem.name}">
+      <div class="info">
+        <div class="name">${firstItem.name}</div>
+        <div class="size">${firstItem.size || '标准款'}</div>
+      </div>
+    </div>
+    <div class="form-group">
+      <label>评分</label>
+      ${renderInteractiveStars(5, 'selectRating')}
+    </div>
+    <div class="form-group">
+      <label>评价内容</label>
+      <textarea id="review-comment" placeholder="分享您的购物体验，帮助其他用户做出选择~" rows="4"></textarea>
+    </div>
+    <div class="btn-row">
+      <button type="button" class="btn-cancel" onclick="closeModal()">${fromSuccess ? '跳过' : '取消'}</button>
+      <button type="button" class="btn-confirm" onclick="submitReview(${firstItem.product_id})">提交评价</button>
+    </div>
+  `;
+  document.getElementById('modal-overlay').style.display = 'flex';
+}
+
+async function submitReview(productId) {
+  const rating = window._currentRating || 5;
+  const comment = document.getElementById('review-comment').value.trim();
+
+  if (rating < 1 || rating > 5) {
+    showToast('请选择评分');
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/reviews', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order_id: window._reviewOrderId,
+        product_id: productId,
+        user_id: USER_ID,
+        rating: rating,
+        comment: comment
+      })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast('评价成功！感谢您的反馈 💕');
+      closeModal();
+      if (window._reviewFromSuccess) {
+        navigateTo('home');
+      } else {
+        loadOrders();
+      }
+    } else {
+      showToast(data.error || '评价失败');
+    }
+  } catch (err) {
+    showToast('评价失败，请重试');
   }
 }
 
@@ -444,7 +662,13 @@ async function loadOrders() {
 
   const statusMap = { pending: '待发货', shipped: '已发货', completed: '已完成', cancelled: '已取消' };
 
-  container.innerHTML = orders.map(o => {
+  const ordersWithReviewStatus = await Promise.all(orders.map(async o => {
+    const reviewRes = await fetch(`/api/reviews/order/${o.id}?user_id=${USER_ID}`);
+    const reviewData = await reviewRes.json();
+    return { ...o, ...reviewData };
+  }));
+
+  container.innerHTML = ordersWithReviewStatus.map(o => {
     const items = JSON.parse(o.items);
     return `
       <div class="order-card fade-in">
@@ -460,6 +684,21 @@ async function loadOrders() {
           <div class="order-total">合计：<span>¥${o.total_price}</span></div>
         </div>
         ${o.greeting_card ? `<div style="margin-top:8px;padding:8px 10px;background:var(--pink-1);border-radius:6px;font-size:12px;color:var(--pink-7);font-style:italic">💌 ${o.greeting_card}</div>` : ''}
+        ${o.status === 'completed' ? `
+          <div class="order-actions" style="margin-top:12px;padding-top:12px;border-top:1px solid #f5f5f5">
+            ${o.has_reviewed ? `
+              <div style="display:flex;align-items:center;gap:8px;color:var(--green);font-size:13px">
+                <span>✓</span>
+                <span>已评价</span>
+                ${o.reviews && o.reviews.length > 0 ? `<span style="color:var(--gold);margin-left:auto">${renderStars(o.reviews[0].rating)}</span>` : ''}
+              </div>
+            ` : `
+              <button class="review-btn" onclick="showReviewModal(${o.id}, ${JSON.stringify(items).replace(/"/g, '&quot;')})">
+                ✍️ 去评价
+              </button>
+            `}
+          </div>
+        ` : ''}
       </div>
     `;
   }).join('');
